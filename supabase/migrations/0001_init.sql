@@ -48,6 +48,14 @@ create table if not exists public.actions_log (
 
 create index if not exists actions_log_by_room on public.actions_log(room_code, seq);
 
+-- ───────────── GRANTS (when "Automatically expose new tables" is disabled) ─────────────
+-- service_role bypasses RLS but still needs table-level GRANT to read/write via PostgREST.
+grant usage on schema public to anon, authenticated, service_role;
+grant select, insert, update, delete on
+  public.rooms, public.players, public.game_state, public.actions_log
+  to service_role;
+grant usage, select on all sequences in schema public to service_role;
+
 -- ───────────── RLS ─────────────
 -- All reads/writes go through the server (service role). Clients should not directly
 -- read game_state — they fetch a masked view from the API. We still enable RLS
@@ -59,10 +67,12 @@ alter table public.game_state  enable row level security;
 alter table public.actions_log enable row level security;
 
 -- Allow authenticated/anonymous users to read room metadata + their own player rows.
-create policy if not exists "rooms_read_any" on public.rooms
+drop policy if exists "rooms_read_any" on public.rooms;
+create policy "rooms_read_any" on public.rooms
   for select using (true);
 
-create policy if not exists "players_read_in_room" on public.players
+drop policy if exists "players_read_in_room" on public.players;
+create policy "players_read_in_room" on public.players
   for select using (true);
 
 -- No public write policy: writes happen via the service role (server only).

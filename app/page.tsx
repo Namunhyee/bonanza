@@ -72,9 +72,8 @@ export default function HomePage() {
   return (
     <main className="min-h-screen flex items-center justify-center p-6">
       <div className="w-full max-w-md bg-white/80 shadow rounded-2xl p-8 space-y-6">
-        <header className="text-center space-y-1">
+        <header className="text-center">
           <h1 className="text-3xl font-bold tracking-tight">🌱 보난자</h1>
-          <p className="text-sm text-slate-600">친구들과 함께하는 콩 농장 카드 게임</p>
         </header>
 
         <label className="block space-y-1">
