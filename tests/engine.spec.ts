@@ -226,8 +226,13 @@ describe('trade: cards leave hand only on accept', () => {
     expect(s.players[0].hand).toEqual(handA);
     expect(s.players[1].hand).toEqual(handB);
     const pid = s.proposals[0].id;
+    // Live-trade model: both parties must explicitly accept before the trade commits.
     s = apply(s, { type: 'ACCEPT_PROPOSAL', seat: 1, proposalId: pid });
-    // After accept: blue removed from A, added to B's pendingPlant; soy from B → A pending
+    // Only one side accepted yet — nothing moves
+    expect(s.players[0].hand).toEqual(handA);
+    expect(s.players[1].hand).toEqual(handB);
+    s = apply(s, { type: 'ACCEPT_PROPOSAL', seat: 0, proposalId: pid });
+    // After both accept: blue removed from A, added to B's pendingPlant; soy from B → A pending
     expect(s.players[0].hand.sort()).toEqual(['blue', 'green'].sort());
     expect(s.players[1].hand).toEqual(['coffee']);
     expect(s.players[1].pendingPlant).toContain('blue');

@@ -328,7 +328,7 @@ export function apply(prev: GameState, action: Action): GameState {
         giveSource: action.giveSource,
         depth: 0,
         status: 'PENDING',
-        acceptedBy: [action.seat],
+        acceptedBy: [],
       };
       state.proposals.push(p);
       pushLog(state, 'PROPOSE_TRADE', `${state.players[action.seat].nickname} → ${state.players[action.toSeat].nickname} 거래 협상 시작`, action.seat, { proposalId: p.id });
@@ -354,7 +354,7 @@ export function apply(prev: GameState, action: Action): GameState {
         giveSource: 'hand',
         depth: 0,
         status: 'PENDING',
-        acceptedBy: [action.seat],
+        acceptedBy: [],
       };
       state.proposals.push(p);
       pushLog(state, 'PROPOSE_TO_CURRENT', `${state.players[action.seat].nickname} → ${state.players[state.turnSeat].nickname} 거래 협상 시작`, action.seat, { proposalId: p.id });
@@ -390,7 +390,7 @@ export function apply(prev: GameState, action: Action): GameState {
         parentId: parent!.id,
         depth: parent!.depth + 1,
         status: 'PENDING',
-        acceptedBy: [newFrom],
+        acceptedBy: [],
       };
       state.proposals.push(counter);
       pushLog(state, 'COUNTER', `${state.players[newFrom].nickname} 역제안 (깊이 ${counter.depth})`, action.seat, { proposalId: counter.id, parentId: parent!.id });
