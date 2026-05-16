@@ -376,8 +376,7 @@ describe('end-to-end turn loop', () => {
         fieldIdx: targetIdx,
       });
     }
-    expect(s.phase).toBe('DRAW');
-    s = apply(s, { type: 'DRAW_THREE', seat: 0 });
+    // After PLANT_PENDING completes, auto-draw runs and turn advances.
     expect(s.turnSeat).toBe(1);
     expect(s.phase).toBe('PLANT_1');
     expect(s.plantedFrontThisTurn).toBe(false);

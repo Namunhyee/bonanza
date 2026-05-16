@@ -31,7 +31,22 @@ export type Action =
       want: CardId[];
     }
   | { type: 'ACCEPT_PROPOSAL'; seat: number; proposalId: string }
+  | { type: 'UNACCEPT_PROPOSAL'; seat: number; proposalId: string }
   | { type: 'DECLINE_PROPOSAL'; seat: number; proposalId: string }
+  | { type: 'CANCEL_PROPOSAL'; seat: number; proposalId: string }
+  | {
+      type: 'SET_PROPOSAL_GIVE';
+      seat: number;
+      proposalId: string;
+      cards: CardId[];
+      source: 'hand' | 'revealed' | 'mixed';
+    }
+  | {
+      type: 'SET_PROPOSAL_WANT';
+      seat: number;
+      proposalId: string;
+      cards: CardId[];
+    }
   | {
       type: 'OFFER_GIFT';
       seat: number;             // proposer (any seat)

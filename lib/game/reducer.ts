@@ -1,4 +1,5 @@
 import type { BeanId } from './beans';
+import { beanName } from './beans';
 import { buildFullDeck, shuffle } from './deck';
 import {
   canBuyThirdField,
@@ -135,7 +136,7 @@ function applyHarvest(state: GameState, seat: number, fieldIdx: number): void {
   pushLog(
     state,
     'HARVEST',
-    `${p.nickname}이(가) ${fieldIdx + 1}번 밭에서 ${h!.coinsGained}코인 (${h!.toDiscard}장 무덤행)`,
+    `${p.nickname}이(가) ${fieldIdx + 1}번 밭 ${beanName(h!.bean)} 수확 → ${h!.coinsGained}코인 (${h!.toDiscard}장 무덤행)`,
     seat,
     { bean: h!.bean, coins: h!.coinsGained, discarded: h!.toDiscard },
   );
@@ -163,6 +164,23 @@ function makeFields(variant: Variant) {
 
 function anyPendingPlant(state: GameState): boolean {
   return state.players.some((p) => p.pendingPlant.length > 0);
+}
+
+/** Draw 3 (or remaining) into current player's hand, reshuffling discard when needed, then advance turn. */
+function autoDrawAndEndTurn(state: GameState): void {
+  if ((state.phase as string) === 'FINISHED') return;
+  const p = state.players[state.turnSeat];
+  for (let i = 0; i < 3; i++) {
+    const c = drawOne(state);
+    if ((state.phase as string) === 'FINISHED') return;
+    if (c == null) break;
+    p.hand.push(c);
+  }
+  pushLog(state, 'DRAW', `${p.nickname} 카드 보충`, state.turnSeat);
+  state.turnSeat = (state.turnSeat + 1) % state.players.length;
+  state.phase = 'PLANT_1';
+  state.plantedFrontThisTurn = false;
+  expireOpenProposals(state);
 }
 
 function expireOpenProposals(state: GameState): void {
@@ -252,7 +270,7 @@ export function apply(prev: GameState, action: Action): GameState {
       const bean = p.hand.shift()!;
       plantOnce(p, bean, action.fieldIdx);
       state.plantedFrontThisTurn = true;
-      pushLog(state, 'PLANT', `${p.nickname}이(가) ${bean}을(를) ${action.fieldIdx + 1}번 밭에 심음`, action.seat, { bean });
+      pushLog(state, 'PLANT', `${p.nickname}이(가) ${beanName(bean)}을(를) ${action.fieldIdx + 1}번 밭에 심음`, action.seat, { bean });
       return state;
     }
 
@@ -264,7 +282,7 @@ export function apply(prev: GameState, action: Action): GameState {
       if (p.hand.length === 0) fail('HAND_EMPTY', '손에 카드가 없습니다');
       const bean = p.hand.shift()!;
       plantOnce(p, bean, action.fieldIdx);
-      pushLog(state, 'PLANT2', `${p.nickname}이(가) ${bean}을(를) ${action.fieldIdx + 1}번 밭에 추가 심기`, action.seat, { bean });
+      pushLog(state, 'PLANT2', `${p.nickname}이(가) ${beanName(bean)}을(를) ${action.fieldIdx + 1}번 밭에 추가 심기`, action.seat, { bean });
       state.phase = 'REVEAL';
       return state;
     }
@@ -310,9 +328,10 @@ export function apply(prev: GameState, action: Action): GameState {
         giveSource: action.giveSource,
         depth: 0,
         status: 'PENDING',
+        acceptedBy: [action.seat],
       };
       state.proposals.push(p);
-      pushLog(state, 'PROPOSE_TRADE', `${state.players[action.seat].nickname} → ${state.players[action.toSeat].nickname} 거래 제안`, action.seat, { proposalId: p.id });
+      pushLog(state, 'PROPOSE_TRADE', `${state.players[action.seat].nickname} → ${state.players[action.toSeat].nickname} 거래 협상 시작`, action.seat, { proposalId: p.id });
       return state;
     }
 
@@ -335,9 +354,10 @@ export function apply(prev: GameState, action: Action): GameState {
         giveSource: 'hand',
         depth: 0,
         status: 'PENDING',
+        acceptedBy: [action.seat],
       };
       state.proposals.push(p);
-      pushLog(state, 'PROPOSE_TO_CURRENT', `${state.players[action.seat].nickname} → 현재 플레이어 선 제안`, action.seat, { proposalId: p.id });
+      pushLog(state, 'PROPOSE_TO_CURRENT', `${state.players[action.seat].nickname} → ${state.players[state.turnSeat].nickname} 거래 협상 시작`, action.seat, { proposalId: p.id });
       return state;
     }
 
@@ -370,6 +390,7 @@ export function apply(prev: GameState, action: Action): GameState {
         parentId: parent!.id,
         depth: parent!.depth + 1,
         status: 'PENDING',
+        acceptedBy: [newFrom],
       };
       state.proposals.push(counter);
       pushLog(state, 'COUNTER', `${state.players[newFrom].nickname} 역제안 (깊이 ${counter.depth})`, action.seat, { proposalId: counter.id, parentId: parent!.id });
@@ -381,12 +402,78 @@ export function apply(prev: GameState, action: Action): GameState {
       const p = state.proposals.find((x) => x.id === action.proposalId);
       if (!p) fail('NO_PROPOSAL', '제안을 찾을 수 없습니다');
       if (p!.kind !== 'TRADE') fail('NOT_TRADE', '거래 제안이 아닙니다');
-      if (p!.toSeat !== action.seat) fail('NOT_RECIPIENT', '제안 수신자만 수락할 수 있습니다');
+      if (p!.fromSeat !== action.seat && p!.toSeat !== action.seat)
+        fail('NOT_PARTY', '제안 당사자만 수락할 수 있습니다');
       if (p!.status !== 'PENDING') fail('PROPOSAL_CLOSED', '이미 처리된 제안입니다');
-      commitTrade(state, p!);
-      p!.status = 'ACCEPTED';
-      cancelOtherProposals(state, p!.id);
+      if (!p!.acceptedBy.includes(action.seat)) p!.acceptedBy.push(action.seat);
       pushLog(state, 'ACCEPT', `${state.players[action.seat].nickname} 거래 수락`, action.seat, { proposalId: p!.id });
+      tryCommitIfBothAccepted(state, p!);
+      return state;
+    }
+
+    case 'UNACCEPT_PROPOSAL': {
+      if (state.phase !== 'TRADE') fail('PHASE', '거래 단계가 아닙니다');
+      const p = state.proposals.find((x) => x.id === action.proposalId);
+      if (!p) fail('NO_PROPOSAL', '제안을 찾을 수 없습니다');
+      if (p!.status !== 'PENDING') fail('PROPOSAL_CLOSED', '이미 처리된 제안입니다');
+      if (p!.fromSeat !== action.seat && p!.toSeat !== action.seat)
+        fail('NOT_PARTY', '제안 당사자만 가능');
+      const i = p!.acceptedBy.indexOf(action.seat);
+      if (i >= 0) p!.acceptedBy.splice(i, 1);
+      pushLog(state, 'UNACCEPT', `${state.players[action.seat].nickname} 수락 취소`, action.seat, { proposalId: p!.id });
+      return state;
+    }
+
+    case 'CANCEL_PROPOSAL': {
+      if (state.phase !== 'TRADE') fail('PHASE', '거래 단계가 아닙니다');
+      const p = state.proposals.find((x) => x.id === action.proposalId);
+      if (!p) fail('NO_PROPOSAL', '제안을 찾을 수 없습니다');
+      if (p!.status !== 'PENDING') fail('PROPOSAL_CLOSED', '이미 처리된 제안입니다');
+      if (p!.fromSeat !== action.seat && p!.toSeat !== action.seat)
+        fail('NOT_PARTY', '제안 당사자만 취소할 수 있습니다');
+      p!.status = 'CANCELLED';
+      pushLog(state, 'CANCEL', `${state.players[action.seat].nickname} 거래 협상 취소`, action.seat, { proposalId: p!.id });
+      return state;
+    }
+
+    case 'SET_PROPOSAL_GIVE': {
+      if (state.phase !== 'TRADE') fail('PHASE', '거래 단계가 아닙니다');
+      const p = state.proposals.find((x) => x.id === action.proposalId);
+      if (!p) fail('NO_PROPOSAL', '제안을 찾을 수 없습니다');
+      if (p!.status !== 'PENDING') fail('PROPOSAL_CLOSED', '이미 처리된 제안입니다');
+      if (p!.fromSeat !== action.seat) fail('NOT_OWNER', '본인 측만 수정 가능');
+      if (action.cards.length > 0) {
+        const isCur = action.seat === state.turnSeat;
+        if (!isCur && action.source !== 'hand') fail('SOURCE', '비현재 플레이어는 손 카드만 사용 가능');
+        const pool =
+          action.source === 'revealed'
+            ? state.revealed
+            : action.source === 'hand'
+              ? state.players[action.seat].hand
+              : [...state.players[action.seat].hand, ...state.revealed];
+        if (!containsMulti(pool, action.cards)) fail('GIVE_MISSING', '카드 보유 부족');
+      }
+      p!.give = action.cards.slice();
+      p!.giveSource = action.source;
+      p!.acceptedBy = [];
+      return state;
+    }
+
+    case 'SET_PROPOSAL_WANT': {
+      if (state.phase !== 'TRADE') fail('PHASE', '거래 단계가 아닙니다');
+      const p = state.proposals.find((x) => x.id === action.proposalId);
+      if (!p) fail('NO_PROPOSAL', '제안을 찾을 수 없습니다');
+      if (p!.status !== 'PENDING') fail('PROPOSAL_CLOSED', '이미 처리된 제안입니다');
+      if (p!.toSeat !== action.seat) fail('NOT_OWNER', '본인 측만 수정 가능');
+      if (action.cards.length > 0) {
+        const pool =
+          p!.toSeat === state.turnSeat
+            ? [...state.players[p!.toSeat].hand, ...state.revealed]
+            : state.players[p!.toSeat].hand;
+        if (!containsMulti(pool, action.cards)) fail('GIVE_MISSING', '카드 보유 부족');
+      }
+      p!.want = action.cards.slice();
+      p!.acceptedBy = [];
       return state;
     }
 
@@ -420,6 +507,7 @@ export function apply(prev: GameState, action: Action): GameState {
         giveSource: action.giveSource,
         depth: 0,
         status: 'PENDING',
+        acceptedBy: [action.seat],
       };
       state.proposals.push(p);
       pushLog(state, 'OFFER_GIFT', `${state.players[action.seat].nickname} → ${state.players[action.toSeat].nickname} 기증 제안`, action.seat, { proposalId: p.id });
@@ -432,9 +520,9 @@ export function apply(prev: GameState, action: Action): GameState {
       if (p!.kind !== 'GIFT') fail('NOT_GIFT', '기증 제안이 아닙니다');
       if (p!.toSeat !== action.seat) fail('NOT_RECIPIENT', '기증 대상자만 수락할 수 있습니다');
       if (p!.status !== 'PENDING') fail('PROPOSAL_CLOSED', '이미 처리된 제안입니다');
-      commitGift(state, p!);
-      p!.status = 'ACCEPTED';
+      if (!p!.acceptedBy.includes(action.seat)) p!.acceptedBy.push(action.seat);
       pushLog(state, 'ACCEPT_GIFT', `${state.players[action.seat].nickname} 기증 수락`, action.seat, { proposalId: p!.id });
+      tryCommitIfBothAccepted(state, p!);
       return state;
     }
 
@@ -456,8 +544,12 @@ export function apply(prev: GameState, action: Action): GameState {
       const cur = state.players[state.turnSeat];
       cur.pendingPlant.push(...state.revealed);
       state.revealed = [];
-      state.phase = anyPendingPlant(state) ? 'PLANT_PENDING' : 'DRAW';
       pushLog(state, 'END_TRADE', '거래 단계 종료', action.seat);
+      if (anyPendingPlant(state)) {
+        state.phase = 'PLANT_PENDING';
+      } else {
+        autoDrawAndEndTurn(state);
+      }
       return state;
     }
 
@@ -465,15 +557,23 @@ export function apply(prev: GameState, action: Action): GameState {
     case 'ASK_HAS_BEAN':
     case 'ASK_BEAN_COUNT': {
       if (action.toSeat === action.seat) fail('SELF', '자기 자신에게 질의할 수 없습니다');
+      const kind = action.type === 'ASK_HAS_BEAN' ? ('HAS_BEAN' as const) : ('BEAN_COUNT' as const);
       const q = {
         id: makeId(state),
         fromSeat: action.seat,
         toSeat: action.toSeat,
-        kind: action.type === 'ASK_HAS_BEAN' ? ('HAS_BEAN' as const) : ('BEAN_COUNT' as const),
+        kind,
         bean: action.bean,
       };
       state.inquiries.push(q);
-      pushLog(state, 'INQUIRY', `${state.players[action.seat].nickname} → ${state.players[action.toSeat].nickname} 질의: ${action.bean}`, action.seat, { inquiryId: q.id });
+      const verb = kind === 'HAS_BEAN' ? '보유 여부' : '보유 개수';
+      pushLog(
+        state,
+        'INQUIRY',
+        `${state.players[action.seat].nickname} → ${state.players[action.toSeat].nickname}: ${beanName(action.bean)} ${verb} 질의`,
+        action.seat,
+        { inquiryId: q.id },
+      );
       return state;
     }
 
@@ -483,7 +583,19 @@ export function apply(prev: GameState, action: Action): GameState {
       if (q!.toSeat !== action.seat) fail('NOT_RECIPIENT', '질의 수신자만 답변할 수 있습니다');
       if (q!.answer) fail('ALREADY_ANSWERED', '이미 답변한 질의입니다');
       q!.answer = { value: action.value, at: Date.now() };
-      pushLog(state, 'ANSWER', `${state.players[action.seat].nickname} 응답`, action.seat, { inquiryId: q!.id, value: action.value });
+      const answerStr =
+        q!.kind === 'BEAN_COUNT'
+          ? `${action.value}장`
+          : action.value
+            ? '있음'
+            : '없음';
+      pushLog(
+        state,
+        'ANSWER',
+        `${state.players[action.seat].nickname}: ${beanName(q!.bean)} → ${answerStr}`,
+        action.seat,
+        { inquiryId: q!.id, value: action.value },
+      );
       return state;
     }
 
@@ -496,8 +608,8 @@ export function apply(prev: GameState, action: Action): GameState {
       const bean = p.pendingPlant[action.cardIdx];
       plantOnce(p, bean, action.fieldIdx);
       p.pendingPlant.splice(action.cardIdx, 1);
-      pushLog(state, 'PLANT_PENDING', `${p.nickname}이(가) ${bean}을(를) ${action.fieldIdx + 1}번 밭에 심음`, action.seat, { bean });
-      if (!anyPendingPlant(state)) state.phase = 'DRAW';
+      pushLog(state, 'PLANT_PENDING', `${p.nickname}이(가) ${beanName(bean)}을(를) ${action.fieldIdx + 1}번 밭에 심음`, action.seat, { bean });
+      if (!anyPendingPlant(state)) autoDrawAndEndTurn(state);
       return state;
     }
 
@@ -568,6 +680,39 @@ function validateProposerCards(
   }
   const pool = [...hand, ...state.revealed];
   if (!containsMulti(pool, cards)) fail('GIVE_MISSING', '손/공개 카드에 그 카드가 없습니다');
+}
+
+function tryCommitIfBothAccepted(state: GameState, p: Proposal): void {
+  if (p.status !== 'PENDING') return;
+  if (!p.acceptedBy.includes(p.fromSeat)) return;
+  if (!p.acceptedBy.includes(p.toSeat)) return;
+  if (p.kind === 'GIFT') {
+    commitGift(state, p);
+  } else {
+    if (p.give.length === 0 && p.want.length === 0) return; // no-op trade
+    commitTrade(state, p);
+  }
+  p.status = 'ACCEPTED';
+  cancelOtherProposals(state, p.id);
+  const giveStr = p.give.length ? p.give.map(beanName).join(', ') : '없음';
+  const wantStr = p.want.length ? p.want.map(beanName).join(', ') : '없음';
+  if (p.kind === 'GIFT') {
+    pushLog(
+      state,
+      'COMMIT_GIFT',
+      `기증 성사: ${state.players[p.fromSeat].nickname} → ${state.players[p.toSeat].nickname} (${giveStr})`,
+      undefined,
+      { proposalId: p.id },
+    );
+  } else {
+    pushLog(
+      state,
+      'COMMIT_TRADE',
+      `거래 성사: ${state.players[p.fromSeat].nickname} (${giveStr}) ↔ ${state.players[p.toSeat].nickname} (${wantStr})`,
+      undefined,
+      { proposalId: p.id },
+    );
+  }
 }
 
 function commitTrade(state: GameState, p: Proposal): void {

@@ -1,6 +1,7 @@
 'use client';
 
 import { BEAN_BY_ID, type BeanId } from '@/lib/game/beans';
+import { setDrag, type DragPayload } from '@/lib/dnd';
 import clsx from 'clsx';
 
 type Props = {
@@ -10,6 +11,8 @@ type Props = {
   faceDown?: boolean;
   onClick?: () => void;
   label?: string;
+  /** If provided, the card becomes draggable with this payload. */
+  drag?: DragPayload;
 };
 
 const SIZE_CLASS = {
@@ -32,7 +35,15 @@ const BG: Record<BeanId, string> = {
   cocoa: 'bg-bean-cocoa text-white',
 };
 
-export default function BeanCard({ bean, size = 'md', selected, faceDown, onClick, label }: Props) {
+export default function BeanCard({
+  bean,
+  size = 'md',
+  selected,
+  faceDown,
+  onClick,
+  label,
+  drag,
+}: Props) {
   const def = BEAN_BY_ID[bean];
   if (faceDown) {
     return (
@@ -52,12 +63,15 @@ export default function BeanCard({ bean, size = 'md', selected, faceDown, onClic
     <button
       type={onClick ? 'button' : undefined}
       onClick={onClick}
+      draggable={!!drag}
+      onDragStart={drag ? (e) => setDrag(e, drag) : undefined}
       className={clsx(
         'rounded-lg border-2 flex flex-col p-1 select-none text-left',
         BG[bean],
         SIZE_CLASS[size],
         selected ? 'border-yellow-300 ring-2 ring-yellow-300' : 'border-black/40',
         onClick && 'cursor-pointer hover:scale-105 transition',
+        drag && 'cursor-grab active:cursor-grabbing',
       )}
       title={`${def.name} (총 ${def.count}장)`}
     >

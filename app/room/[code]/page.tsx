@@ -1,21 +1,14 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { getNickname, getOrCreatePlayerId } from '@/lib/identity';
 import { subscribeRoom, sendChat, trackPresence, type ChatMessage } from '@/lib/supabase/realtime';
 import type { Action, PlayerView } from '@/lib/game/engine';
-import type { BeanId } from '@/lib/game/beans';
-import { beanName } from '@/lib/game/beans';
-import { canHarvest as canHarvestRule } from '@/lib/game/rules';
 import PhaseIndicator from '@/components/PhaseIndicator';
-import PlayerBoard from '@/components/PlayerBoard';
-import Hand from '@/components/Hand';
-import BeanCard from '@/components/BeanCard';
-import GameLog from '@/components/GameLog';
-import ChatBox from '@/components/ChatBox';
-import TradePanel from '@/components/TradePanel';
-import InquiryPanel from '@/components/InquiryPanel';
+import CombinedFeed from '@/components/CombinedFeed';
+import OpponentArea from '@/components/OpponentArea';
+import MyArea from '@/components/MyArea';
 
 type StateResp = {
   room: { code: string; host_id: string; status: string; variant: '3p' | '4-5p'; max_players: number };
@@ -34,7 +27,6 @@ export default function RoomPage() {
   const channelRef = useRef<{ cleanup: () => void; sendChat: (m: ChatMessage) => Promise<void> } | null>(null);
   const [busy, setBusy] = useState(false);
 
-  // Identity + join
   useEffect(() => {
     const id = getOrCreatePlayerId();
     const nick = getNickname();
@@ -48,12 +40,9 @@ export default function RoomPage() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ playerId: id, nickname: nick }),
-    }).catch(() => {
-      /* ignore — joinRoom may say "already started"; we still try to view */
-    });
+    }).catch(() => {});
   }, [code]);
 
-  // Fetch state
   async function refresh() {
     if (!playerId) return;
     const r = await fetch(`/api/room/${code}/state?playerId=${encodeURIComponent(playerId)}`);
@@ -68,7 +57,6 @@ export default function RoomPage() {
     if (playerId) refresh();
   }, [playerId]);
 
-  // Realtime subscribe
   useEffect(() => {
     if (!playerId || !nickname) return;
     const sub = subscribeRoom(
@@ -80,7 +68,6 @@ export default function RoomPage() {
         setChat((arr) => [...arr.slice(-99), msg]);
       },
     );
-    // Track presence
     void trackPresence(sub.channel, { playerId, nickname });
     channelRef.current = {
       cleanup: sub.cleanup,
@@ -134,17 +121,12 @@ export default function RoomPage() {
   const isHost = data.room.host_id === playerId;
   const inLobby = data.room.status === 'waiting' || !data.view;
 
-  return (
-    <main className="min-h-screen p-4">
-      <div className="max-w-7xl mx-auto space-y-4">
-        <Header code={code} variant={data.room.variant} chatLink={`${typeof window !== 'undefined' ? window.location.origin : ''}/room/${code}`} />
-        {error && (
-          <div className="bg-red-50 border border-red-300 rounded px-3 py-2 text-red-700 text-sm">
-            {error}
-          </div>
-        )}
-
-        {inLobby ? (
+  if (inLobby) {
+    return (
+      <main className="min-h-screen p-4">
+        <div className="max-w-3xl mx-auto space-y-4">
+          <Header code={code} variant={data.room.variant} />
+          {error && <ErrorBanner msg={error} />}
           <Lobby
             data={data}
             isHost={isHost}
@@ -167,38 +149,158 @@ export default function RoomPage() {
               }
             }}
           />
-        ) : (
-          <GameArea
-            view={data.view!}
-            playerId={playerId}
-            callAction={callAction}
-            chat={chat}
-            onSendChat={sendChatMsg}
-          />
-        )}
+        </div>
+      </main>
+    );
+  }
+
+  const view = data.view!;
+  if (view.phase === 'FINISHED') {
+    return (
+      <main className="min-h-screen p-4">
+        <div className="max-w-3xl mx-auto space-y-4">
+          <Header code={code} variant={data.room.variant} />
+          {error && <ErrorBanner msg={error} />}
+          <EndScreen view={view} />
+        </div>
+      </main>
+    );
+  }
+
+  const selfSeat = view.selfSeat;
+  const isMyTurn = view.turnSeat === selfSeat;
+  const self = view.players.find((p) => p.seat === selfSeat)!;
+  const others = view.players.filter((p) => p.seat !== selfSeat);
+
+  return (
+    <main className="h-screen flex flex-col bg-stone-50">
+      {/* Top header bar */}
+      <Header code={code} variant={data.room.variant} compact />
+      {error && (
+        <div className="px-3 py-1">
+          <ErrorBanner msg={error} />
+        </div>
+      )}
+
+      {/* Phase indicator strip */}
+      <div className="px-3 py-1.5 border-b bg-white/80 flex items-center gap-3 flex-wrap text-xs">
+        <PhaseIndicator phase={view.phase} isMyTurn={isMyTurn} />
+        <span className="text-stone-600">
+          덱 {view.deckSize}장 · 무덤 {view.discardSize}장 · 소진 {view.deckCyclesUsed}회
+        </span>
+        <span className="ml-auto text-stone-700">
+          현재 차례: <b>{view.players[view.turnSeat].nickname}</b>
+        </span>
+      </div>
+
+      {/* Middle row: opponents (scrollable horizontally) + combined feed (right) */}
+      <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-2 p-2 overflow-hidden">
+        <div className="overflow-x-auto overflow-y-auto min-h-0">
+          <div className="flex gap-2 items-stretch h-full">
+            {others.map((p) => (
+              <div key={p.seat} className="flex-1 min-w-[280px]">
+                <OpponentArea
+                  view={view}
+                  player={p}
+                  selfSeat={selfSeat}
+                  isCurrentTurn={p.seat === view.turnSeat}
+                  iAmCurrent={isMyTurn}
+                  inTrade={view.phase === 'TRADE'}
+                  onProposeTrade={async (toSeat, give, want, src) =>
+                    callAction({ type: 'PROPOSE_TRADE', seat: selfSeat, toSeat, give, want, giveSource: src })
+                  }
+                  onProposeToCurrent={async (give, want) =>
+                    callAction({ type: 'PROPOSE_TRADE_TO_CURRENT', seat: selfSeat, give, want })
+                  }
+                  onOfferGift={async (toSeat, give, src) =>
+                    callAction({ type: 'OFFER_GIFT', seat: selfSeat, toSeat, give, giveSource: src })
+                  }
+                  onSetGive={async (proposalId, cards, source) =>
+                    callAction({ type: 'SET_PROPOSAL_GIVE', seat: selfSeat, proposalId, cards, source })
+                  }
+                  onSetWant={async (proposalId, cards) =>
+                    callAction({ type: 'SET_PROPOSAL_WANT', seat: selfSeat, proposalId, cards })
+                  }
+                  onAccept={async (id, kind) =>
+                    callAction(
+                      kind === 'GIFT'
+                        ? { type: 'ACCEPT_GIFT', seat: selfSeat, proposalId: id }
+                        : { type: 'ACCEPT_PROPOSAL', seat: selfSeat, proposalId: id },
+                    )
+                  }
+                  onUnaccept={async (id) =>
+                    callAction({ type: 'UNACCEPT_PROPOSAL', seat: selfSeat, proposalId: id })
+                  }
+                  onCancel={async (id) =>
+                    callAction({ type: 'CANCEL_PROPOSAL', seat: selfSeat, proposalId: id })
+                  }
+                  onDecline={async (id, kind) =>
+                    callAction(
+                      kind === 'GIFT'
+                        ? { type: 'DECLINE_GIFT', seat: selfSeat, proposalId: id }
+                        : { type: 'DECLINE_PROPOSAL', seat: selfSeat, proposalId: id },
+                    )
+                  }
+                  onAskCount={async (toSeat, bean) =>
+                    callAction({ type: 'ASK_BEAN_COUNT', seat: selfSeat, toSeat, bean })
+                  }
+                  onAnswerInquiry={async (id, value) =>
+                    callAction({ type: 'ANSWER_INQUIRY', seat: selfSeat, inquiryId: id, value })
+                  }
+                />
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="min-h-0">
+          <CombinedFeed log={view.log} chat={chat} selfId={playerId} onSend={sendChatMsg} />
+        </div>
+      </div>
+
+      {/* My area pinned at bottom */}
+      <div className="shrink-0 max-h-[42vh] overflow-y-auto">
+        <MyArea view={view} self={self} isMyTurn={isMyTurn} callAction={callAction} />
       </div>
     </main>
   );
 }
 
-function Header({ code, variant, chatLink }: { code: string; variant: string; chatLink: string }) {
+function Header({ code, variant, compact }: { code: string; variant: string; compact?: boolean }) {
   return (
-    <header className="flex items-center justify-between bg-white/80 border rounded-xl p-3">
-      <div className="flex items-baseline gap-3">
-        <h1 className="text-xl font-bold">🌱 보난자</h1>
-        <span className="text-xs bg-amber-100 px-2 py-1 rounded">{variant === '3p' ? '3인 룰' : '4-5인 룰'}</span>
+    <header
+      className={`flex items-center justify-between bg-white border-b px-3 ${
+        compact ? 'py-1.5' : 'py-2 rounded-xl'
+      }`}
+    >
+      <div className="flex items-baseline gap-2">
+        <h1 className="text-lg font-bold">🌱 보난자</h1>
+        <span className="text-[10px] bg-amber-100 px-1.5 py-0.5 rounded">
+          {variant === '3p' ? '3인 룰' : '4-5인 룰'}
+        </span>
       </div>
       <div className="flex items-center gap-2">
-        <span className="text-sm">방 코드:</span>
-        <code className="bg-stone-100 px-2 py-1 rounded font-mono font-bold tracking-widest">{code}</code>
+        <span className="text-xs text-stone-600">방 코드</span>
+        <code className="bg-stone-100 px-1.5 py-0.5 rounded font-mono font-bold tracking-widest text-sm">
+          {code}
+        </code>
         <button
-          className="text-xs bg-stone-200 hover:bg-stone-300 px-2 py-1 rounded"
-          onClick={() => navigator.clipboard?.writeText(chatLink)}
+          className="text-[11px] bg-stone-200 hover:bg-stone-300 px-2 py-0.5 rounded"
+          onClick={() =>
+            navigator.clipboard?.writeText(`${window.location.origin}/room/${code}`)
+          }
         >
           링크 복사
         </button>
       </div>
     </header>
+  );
+}
+
+function ErrorBanner({ msg }: { msg: string }) {
+  return (
+    <div className="bg-red-50 border border-red-300 rounded px-3 py-1.5 text-red-700 text-xs">
+      {msg}
+    </div>
   );
 }
 
@@ -247,305 +349,6 @@ function Lobby({
       )}
     </section>
   );
-}
-
-function GameArea({
-  view,
-  playerId,
-  callAction,
-  chat,
-  onSendChat,
-}: {
-  view: PlayerView;
-  playerId: string;
-  callAction: (a: Action) => Promise<void>;
-  chat: ChatMessage[];
-  onSendChat: (t: string) => void;
-}) {
-  const selfSeat = view.selfSeat;
-  const isMyTurn = view.turnSeat === selfSeat;
-  const self = view.players.find((p) => p.seat === selfSeat)!;
-  const others = view.players.filter((p) => p.seat !== selfSeat);
-
-  // PLANT_1 helpers
-  const [pendingPlantPick, setPendingPlantPick] = useState<number | null>(null);
-
-  if (view.phase === 'FINISHED') {
-    return <EndScreen view={view} />;
-  }
-
-  const phaseHint = describePhase(view, isMyTurn);
-
-  function canHarvest(fieldIdx: number): boolean {
-    return canHarvestRule({ fields: self.fields }, fieldIdx);
-  }
-
-  return (
-    <div className="grid grid-cols-1 lg:grid-cols-[1fr_320px] gap-4">
-      <div className="space-y-4">
-        {/* Phase + announcements */}
-        <section className="bg-white/80 border rounded-xl p-3 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <PhaseIndicator phase={view.phase} isMyTurn={isMyTurn} />
-            <div className="text-sm">
-              덱 {view.deckSize}장 · 무덤 {view.discardSize}장 · 소진 {view.deckCyclesUsed}회
-            </div>
-          </div>
-          <div className="text-sm text-stone-700">{phaseHint}</div>
-          <PhaseActions view={view} isMyTurn={isMyTurn} self={self} callAction={callAction} />
-        </section>
-
-        {/* Revealed cards */}
-        {view.revealed.length > 0 && (
-          <section className="bg-white/80 border rounded-xl p-3 space-y-1">
-            <h3 className="text-sm font-semibold">공개된 카드 (현재 플레이어 보관)</h3>
-            <div className="flex gap-2">
-              {view.revealed.map((c, i) => (
-                <BeanCard key={i} bean={c} size="md" />
-              ))}
-            </div>
-          </section>
-        )}
-
-        {/* Other players */}
-        <section className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {others.map((p) => (
-            <PlayerBoard
-              key={p.seat}
-              player={p}
-              isCurrentTurn={p.seat === view.turnSeat}
-              isSelf={false}
-            />
-          ))}
-        </section>
-
-        {/* Self board */}
-        <section className="bg-emerald-50/80 border-2 border-emerald-300 rounded-xl p-3 space-y-3">
-          <header className="flex items-center justify-between">
-            <h3 className="font-semibold">
-              내 보드 — {self.nickname} · 🪙 {self.coins}
-            </h3>
-            {view.variant === '4-5p' && !self.thirdFieldBought && (
-              <button
-                disabled={self.coins < 3}
-                onClick={() => callAction({ type: 'BUY_THIRD_FIELD', seat: selfSeat })}
-                className="text-xs bg-amber-500 hover:bg-amber-600 disabled:opacity-50 text-white px-2 py-1 rounded"
-              >
-                3호 콩밭 구입 (3코인)
-              </button>
-            )}
-          </header>
-          <PlayerBoard
-            player={self}
-            isCurrentTurn={isMyTurn}
-            isSelf={true}
-            onHarvest={(idx) => callAction({ type: 'HARVEST', seat: selfSeat, fieldIdx: idx })}
-            canHarvest={canHarvest}
-          />
-
-          {/* Pending plants (current player must plant before DRAW) */}
-          {self.pendingPlant && self.pendingPlant.length > 0 && (
-            <div className="bg-amber-50 border border-amber-300 rounded p-2 space-y-2">
-              <div className="text-sm font-semibold">
-                심어야 할 카드 ({self.pendingPlant.length}장) — 카드를 선택한 뒤 콩밭을 클릭
-              </div>
-              <div className="flex gap-2">
-                {self.pendingPlant.map((c, i) => (
-                  <BeanCard
-                    key={i}
-                    bean={c}
-                    size="sm"
-                    selected={pendingPlantPick === i}
-                    onClick={() => setPendingPlantPick(i)}
-                  />
-                ))}
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {self.fields.map((f, i) => (
-                  <button
-                    key={i}
-                    disabled={pendingPlantPick === null}
-                    onClick={() => {
-                      if (pendingPlantPick === null) return;
-                      callAction({
-                        type: 'PLANT_PENDING',
-                        seat: selfSeat,
-                        cardIdx: pendingPlantPick,
-                        fieldIdx: i,
-                      });
-                      setPendingPlantPick(null);
-                    }}
-                    className="border-2 border-dashed border-amber-400 rounded p-2 hover:bg-amber-100 disabled:opacity-40"
-                  >
-                    {i + 1}번 밭 {f.bean ? `(${beanName(f.bean)} × ${f.count})` : '(빈)'}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* Hand */}
-          <div>
-            <div className="text-sm font-semibold mb-1">손에 든 카드 ({self.hand?.length ?? 0}장, 순서 고정)</div>
-            <Hand cards={self.hand ?? []} highlightFront={isMyTurn && view.phase === 'PLANT_1'} />
-          </div>
-        </section>
-
-        {/* Trade + Inquiry (active during TRADE phase) */}
-        {view.phase === 'TRADE' && (
-          <>
-            <TradePanel
-              view={view}
-              selfSeat={selfSeat}
-              onPropose={async (toSeat, give, want, src) =>
-                callAction({ type: 'PROPOSE_TRADE', seat: selfSeat, toSeat, give, want, giveSource: src })
-              }
-              onProposeToCurrent={async (give, want) =>
-                callAction({ type: 'PROPOSE_TRADE_TO_CURRENT', seat: selfSeat, give, want })
-              }
-              onCounter={async (parentId, give, want) =>
-                callAction({ type: 'COUNTER_TRADE', seat: selfSeat, parentId, give, want })
-              }
-              onAccept={async (id, kind) =>
-                callAction(kind === 'GIFT' ? { type: 'ACCEPT_GIFT', seat: selfSeat, proposalId: id } : { type: 'ACCEPT_PROPOSAL', seat: selfSeat, proposalId: id })
-              }
-              onDecline={async (id, kind) =>
-                callAction(kind === 'GIFT' ? { type: 'DECLINE_GIFT', seat: selfSeat, proposalId: id } : { type: 'DECLINE_PROPOSAL', seat: selfSeat, proposalId: id })
-              }
-              onOfferGift={async (toSeat, give, src) =>
-                callAction({ type: 'OFFER_GIFT', seat: selfSeat, toSeat, give, giveSource: src })
-              }
-              onEndTrade={async () => callAction({ type: 'END_TRADE_PHASE', seat: selfSeat })}
-            />
-          </>
-        )}
-
-        <InquiryPanel
-          view={view}
-          selfSeat={selfSeat}
-          onAsk={async (toSeat, kind, bean) =>
-            callAction(kind === 'HAS_BEAN' ? { type: 'ASK_HAS_BEAN', seat: selfSeat, toSeat, bean } : { type: 'ASK_BEAN_COUNT', seat: selfSeat, toSeat, bean })
-          }
-          onAnswer={async (id, value) =>
-            callAction({ type: 'ANSWER_INQUIRY', seat: selfSeat, inquiryId: id, value })
-          }
-        />
-      </div>
-
-      <aside className="space-y-3">
-        <GameLog log={view.log} />
-        <ChatBox messages={chat} onSend={onSendChat} selfId={playerId} />
-      </aside>
-    </div>
-  );
-}
-
-function describePhase(view: PlayerView, isMyTurn: boolean): string {
-  if (!isMyTurn) return `${view.players[view.turnSeat].nickname}의 차례입니다.`;
-  switch (view.phase) {
-    case 'PLANT_1':
-      if (!view.plantedFrontThisTurn) return '손 맨 앞의 카드를 의무적으로 심어야 합니다. 콩밭을 선택하세요.';
-      return '원하면 한 장 더 심거나, 다음 단계로 넘어가세요.';
-    case 'REVEAL':
-      return '덱에서 2장을 공개하세요.';
-    case 'TRADE':
-      return '거래/기증/질의를 진행하거나 거래 단계를 종료하세요.';
-    case 'PLANT_PENDING':
-      return '받은 카드를 모두 심어야 합니다.';
-    case 'DRAW':
-      return '카드 3장을 보충하세요.';
-    default:
-      return '';
-  }
-}
-
-function PhaseActions({
-  view,
-  isMyTurn,
-  self,
-  callAction,
-}: {
-  view: PlayerView;
-  isMyTurn: boolean;
-  self: PlayerView['players'][number];
-  callAction: (a: Action) => Promise<void>;
-}) {
-  if (!isMyTurn) return null;
-  const selfSeat = view.selfSeat;
-  const hand = self.hand ?? [];
-  if (view.phase === 'PLANT_1') {
-    if (!view.plantedFrontThisTurn) {
-      // need to plant front card; offer field picker
-      if (hand.length === 0) {
-        return (
-          <button
-            onClick={() => callAction({ type: 'PLANT_HAND_FRONT', seat: selfSeat, fieldIdx: 0 })}
-            className="bg-amber-500 hover:bg-amber-600 text-white text-sm px-3 py-1 rounded"
-          >
-            (손 비어 있음) 다음 단계
-          </button>
-        );
-      }
-      return (
-        <div className="flex flex-wrap gap-2 text-sm">
-          <span className="text-stone-700">맨 앞 ({beanName(hand[0])}) 심을 콩밭:</span>
-          {self.fields.map((f, i) => (
-            <button
-              key={i}
-              onClick={() => callAction({ type: 'PLANT_HAND_FRONT', seat: selfSeat, fieldIdx: i })}
-              className="border rounded px-2 py-0.5 hover:bg-amber-100"
-              disabled={f.bean !== null && f.count > 0 && f.bean !== hand[0]}
-              title={f.bean ? `${beanName(f.bean)} × ${f.count}` : '빈 콩밭'}
-            >
-              {i + 1}번 밭
-            </button>
-          ))}
-        </div>
-      );
-    }
-    return (
-      <div className="flex flex-wrap gap-2 text-sm">
-        <span className="text-stone-700">한 장 더 심을 콩밭 (선택):</span>
-        {self.fields.map((f, i) => (
-          <button
-            key={i}
-            onClick={() => callAction({ type: 'PLANT_HAND_SECOND', seat: selfSeat, fieldIdx: i })}
-            className="border rounded px-2 py-0.5 hover:bg-amber-100"
-            disabled={hand.length === 0 || (f.bean !== null && f.count > 0 && f.bean !== hand[0])}
-          >
-            {i + 1}번 밭
-          </button>
-        ))}
-        <button
-          onClick={() => callAction({ type: 'SKIP_SECOND_PLANT', seat: selfSeat })}
-          className="border rounded px-2 py-0.5 bg-stone-200"
-        >
-          건너뛰기
-        </button>
-      </div>
-    );
-  }
-  if (view.phase === 'REVEAL') {
-    return (
-      <button
-        onClick={() => callAction({ type: 'REVEAL_TWO', seat: selfSeat })}
-        className="bg-amber-500 hover:bg-amber-600 text-white text-sm px-3 py-1 rounded"
-      >
-        덱에서 2장 공개
-      </button>
-    );
-  }
-  if (view.phase === 'DRAW') {
-    return (
-      <button
-        onClick={() => callAction({ type: 'DRAW_THREE', seat: selfSeat })}
-        className="bg-amber-500 hover:bg-amber-600 text-white text-sm px-3 py-1 rounded"
-      >
-        카드 3장 뽑기 (턴 종료)
-      </button>
-    );
-  }
-  return null;
 }
 
 function EndScreen({ view }: { view: PlayerView }) {

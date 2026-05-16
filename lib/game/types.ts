@@ -31,12 +31,14 @@ export type Proposal = {
   fromSeat: number;
   toSeat: number;
   kind: 'TRADE' | 'GIFT';
-  give: CardId[];
-  want: CardId[];                    // empty for GIFT
+  give: CardId[];                    // fromSeat's offer
+  want: CardId[];                    // toSeat's offer (empty for GIFT)
   giveSource: 'hand' | 'revealed' | 'mixed';
   parentId?: string;
   depth: number;
-  status: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'COUNTERED' | 'EXPIRED';
+  status: 'PENDING' | 'ACCEPTED' | 'DECLINED' | 'COUNTERED' | 'EXPIRED' | 'CANCELLED';
+  /** Seats that have accepted the current state of the proposal. Both sides must be present to commit. */
+  acceptedBy: number[];
 };
 
 export type Inquiry = {

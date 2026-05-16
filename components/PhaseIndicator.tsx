@@ -6,9 +6,8 @@ import clsx from 'clsx';
 const PHASES: Array<{ id: Phase; label: string }> = [
   { id: 'PLANT_1', label: '1. 심기' },
   { id: 'REVEAL', label: '2. 공개' },
-  { id: 'TRADE', label: '거래' },
-  { id: 'PLANT_PENDING', label: '3. 받은 콩 심기' },
-  { id: 'DRAW', label: '4. 뽑기' },
+  { id: 'TRADE', label: '3. 거래' },
+  { id: 'PLANT_PENDING', label: '4. 받은 콩 심기' },
 ];
 
 export default function PhaseIndicator({ phase, isMyTurn }: { phase: Phase; isMyTurn: boolean }) {
