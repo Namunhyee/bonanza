@@ -130,6 +130,10 @@ export default function RoomPage() {
           <Lobby
             data={data}
             isHost={isHost}
+            code={code}
+            playerId={playerId}
+            onError={setError}
+            onRefresh={refresh}
             onStart={async () => {
               setBusy(true);
               setError(null);
@@ -307,15 +311,57 @@ function ErrorBanner({ msg }: { msg: string }) {
 function Lobby({
   data,
   isHost,
+  code,
+  playerId,
+  onError,
+  onRefresh,
   onStart,
 }: {
   data: StateResp;
   isHost: boolean;
+  code: string;
+  playerId: string;
+  onError: (msg: string | null) => void;
+  onRefresh: () => Promise<void>;
   onStart: () => void;
 }) {
   const need = data.room.variant === '3p' ? 3 : 4;
   const max = data.room.variant === '3p' ? 3 : 5;
   const canStart = isHost && data.players.length >= need && data.players.length <= max;
+  const canAddBot = isHost && data.players.length < max;
+  const isBot = (id: string) => id.startsWith('bot_');
+
+  async function addBot() {
+    onError(null);
+    try {
+      const r = await fetch(`/api/room/${code}/bot`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostId: playerId }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error ?? '오류');
+      await onRefresh();
+    } catch (e) {
+      onError((e as Error).message);
+    }
+  }
+  async function removeBot(botId: string) {
+    onError(null);
+    try {
+      const r = await fetch(`/api/room/${code}/bot`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostId: playerId, botId }),
+      });
+      const j = await r.json();
+      if (!r.ok) throw new Error(j.error ?? '오류');
+      await onRefresh();
+    } catch (e) {
+      onError((e as Error).message);
+    }
+  }
+
   return (
     <section className="bg-white/80 border rounded-xl p-4 space-y-3">
       <h2 className="font-semibold">대기실 ({data.players.length}/{max}명)</h2>
@@ -325,16 +371,34 @@ function Lobby({
             <span className="font-semibold">{p.seat + 1}.</span>
             <span>{p.nickname}</span>
             {p.is_host && <span className="text-xs bg-amber-200 px-1.5 py-0.5 rounded">호스트</span>}
+            {isBot(p.id) && <span className="text-xs bg-emerald-200 px-1.5 py-0.5 rounded">봇</span>}
+            {isHost && isBot(p.id) && (
+              <button
+                onClick={() => removeBot(p.id)}
+                className="ml-auto text-xs bg-stone-200 hover:bg-stone-300 px-2 py-0.5 rounded"
+              >
+                제거
+              </button>
+            )}
           </li>
         ))}
         {Array.from({ length: max - data.players.length }).map((_, i) => (
-          <li key={`empty-${i}`} className="text-stone-400 text-sm italic">
-            (대기 중인 자리)
+          <li key={`empty-${i}`} className="flex items-center gap-2 text-stone-400 text-sm italic">
+            <span>(대기 중인 자리)</span>
+            {i === 0 && canAddBot && (
+              <button
+                onClick={addBot}
+                className="ml-auto not-italic text-emerald-700 bg-emerald-100 hover:bg-emerald-200 text-xs px-2 py-0.5 rounded"
+              >
+                + 봇 추가
+              </button>
+            )}
           </li>
         ))}
       </ul>
       <div className="text-xs text-stone-600">
         링크 또는 방 코드를 친구에게 공유하세요. {need}~{max}명이 모이면 호스트가 시작할 수 있습니다.
+        {isHost && ' 빈 자리는 봇으로 채울 수 있습니다.'}
       </div>
       {isHost ? (
         <button

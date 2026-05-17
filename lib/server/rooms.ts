@@ -4,6 +4,8 @@ import { generateRoomCode, isRoomCode } from '@/lib/room';
 import { init, apply, viewFor, GameError, type GameState } from '@/lib/game/engine';
 import type { PlayerView } from '@/lib/game/engine';
 import type { Action } from '@/lib/game/engine';
+import { generateBotId, generateBotNickname, isBotId } from '@/lib/bot';
+import { runBotsToStable } from '@/lib/server/botLoop';
 
 const MAX_ATTEMPTS = 8;
 
@@ -91,7 +93,7 @@ export async function joinRoom(args: {
     return { room, seat: existing.seat };
   }
 
-  // Find next seat
+  // Find smallest free seat (supports gaps left by bot removal)
   const { data: players, error: pErr } = await svc
     .from('players')
     .select('seat')
@@ -99,7 +101,15 @@ export async function joinRoom(args: {
     .order('seat', { ascending: true });
   if (pErr) throw pErr;
   if (players.length >= room.max_players) throw new Error('방이 가득 찼습니다');
-  const seat = players.length;
+  const used = new Set(players.map((p) => p.seat));
+  let seat = -1;
+  for (let i = 0; i < room.max_players; i++) {
+    if (!used.has(i)) {
+      seat = i;
+      break;
+    }
+  }
+  if (seat === -1) throw new Error('방이 가득 찼습니다');
   const { error: insErr } = await svc.from('players').insert({
     id: args.playerId,
     room_code: args.code,
@@ -109,6 +119,76 @@ export async function joinRoom(args: {
   });
   if (insErr) throw insErr;
   return { room, seat };
+}
+
+export async function addBotToRoom(args: { code: string; hostId: string }) {
+  if (!isRoomCode(args.code)) throw new Error('잘못된 방 코드');
+  const svc = getSupabaseService();
+  const room = await getRoom(args.code);
+  if (!room) throw new Error('방을 찾을 수 없습니다');
+  if (room.host_id !== args.hostId) throw new Error('호스트만 봇을 추가할 수 있습니다');
+  if (room.status !== 'waiting') throw new Error('대기 중인 방에만 봇을 추가할 수 있습니다');
+
+  const players = await listRoomPlayers(args.code);
+  if (players.length >= room.max_players) throw new Error('방이 가득 찼습니다');
+
+  const used = new Set(players.map((p) => p.seat));
+  let seat = -1;
+  for (let i = 0; i < room.max_players; i++) {
+    if (!used.has(i)) {
+      seat = i;
+      break;
+    }
+  }
+  if (seat === -1) throw new Error('방이 가득 찼습니다');
+
+  const nickname = generateBotNickname(players.map((p) => p.nickname));
+  const id = generateBotId();
+  const { error } = await svc.from('players').insert({
+    id,
+    room_code: args.code,
+    nickname,
+    seat,
+    is_host: false,
+  });
+  if (error) throw error;
+  await broadcastRoster(svc, args.code);
+  return { id, seat, nickname };
+}
+
+export async function removeBotFromRoom(args: {
+  code: string;
+  hostId: string;
+  botId: string;
+}) {
+  if (!isRoomCode(args.code)) throw new Error('잘못된 방 코드');
+  if (!isBotId(args.botId)) throw new Error('봇만 제거할 수 있습니다');
+  const svc = getSupabaseService();
+  const room = await getRoom(args.code);
+  if (!room) throw new Error('방을 찾을 수 없습니다');
+  if (room.host_id !== args.hostId) throw new Error('호스트만 봇을 제거할 수 있습니다');
+  if (room.status !== 'waiting') throw new Error('대기 중인 방에서만 봇을 제거할 수 있습니다');
+  const { error } = await svc
+    .from('players')
+    .delete()
+    .eq('room_code', args.code)
+    .eq('id', args.botId);
+  if (error) throw error;
+  await broadcastRoster(svc, args.code);
+  return { ok: true };
+}
+
+async function broadcastRoster(
+  svc: ReturnType<typeof getSupabaseService>,
+  code: string,
+): Promise<void> {
+  const channel = svc.channel(`room:${code}`);
+  await channel.send({
+    type: 'broadcast',
+    event: 'state-updated',
+    payload: { version: 0 },
+  });
+  await svc.removeChannel(channel);
 }
 
 export async function listRoomPlayers(code: string): Promise<PlayerRow[]> {
@@ -141,10 +221,11 @@ export async function startGame(args: { code: string; hostId: string }) {
   if (players.length < need) throw new Error(`최소 ${need}명이 필요합니다`);
   if (players.length > max) throw new Error(`최대 ${max}명까지 가능합니다`);
 
-  const state = init({
+  let state = init({
     variant: room.variant,
     players: players.map((p) => ({ id: p.id, nickname: p.nickname })),
   });
+  state = runBotsToStable(state);
 
   const { error: gErr } = await svc.from('game_state').upsert({
     room_code: args.code,
@@ -198,6 +279,9 @@ export async function applyAction(args: { code: string; playerId: string; action
     if (e instanceof GameError) throw new Error(e.message);
     throw e;
   }
+
+  // After a human action, let bots advance the state as far as they want.
+  next = runBotsToStable(next);
 
   const newVersion = loaded.version + 1;
   const { error } = await svc
