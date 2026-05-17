@@ -401,7 +401,12 @@ function evaluateReceiveCards(
   const self = getSelf(view, botSeat);
   if (!self) return 0;
   const info = remainingByBean(view);
-  return plantSequenceGain(cards, self.fields, info);
+  // Plant simulation can come out negative because EMPTY_FIELD_VALUE counts
+  // the option cost of committing an empty field. But any non-junk card also
+  // has trade/baseline value — take whichever is higher.
+  const plantGain = plantSequenceGain(cards, self.fields, info);
+  const baseline = cards.reduce((s, c) => s + beanMarketValue(c, info) * 0.5, 0);
+  return Math.max(plantGain, baseline);
 }
 
 function evaluateGiveCards(
@@ -413,12 +418,11 @@ function evaluateGiveCards(
   const self = getSelf(view, botSeat);
   if (!self) return 0;
   const info = remainingByBean(view);
-  // Value lost by giving = what I'd realistically gain by keeping.
-  // Greedy plant simulation, but only count gain when the card actually fits
-  // a compatible slot (don't credit speculative "harvest then replant" scenarios
-  // since that's not a voluntary action — that's a forced-plant penalty).
+  // Value lost by giving = the larger of (a) what I'd realistically gain by
+  // keeping & planting them, and (b) their baseline market value (since I
+  // could trade them away for something else otherwise).
   const copy = self.fields.map((f) => ({ ...f }));
-  let total = 0;
+  let plantLoss = 0;
   for (const c of cards) {
     let bestIdx = -1;
     let bestGain = 0;
@@ -437,7 +441,7 @@ function evaluateGiveCards(
         bestIdx = i;
       }
     }
-    total += bestGain;
+    plantLoss += bestGain;
     if (bestIdx >= 0) {
       const f = copy[bestIdx];
       if (f.bean === null || f.count === 0) {
@@ -447,7 +451,8 @@ function evaluateGiveCards(
       }
     }
   }
-  return total;
+  const baseline = cards.reduce((s, c) => s + beanMarketValue(c, info) * 0.5, 0);
+  return Math.max(plantLoss, baseline);
 }
 
 // ─────────────────────── small utilities ───────────────────────
