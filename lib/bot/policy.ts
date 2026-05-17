@@ -195,10 +195,24 @@ function respondToProposal(view: PlayerView, botSeat: number, p: Proposal): Acti
     return { type: 'DECLINE_GIFT', seat: botSeat, proposalId: p.id };
   }
 
-  // While the other party is still editing/composing, don't respond.
+  // Bot is recipient and `want` is unspecified — propose what we're willing to
+  // give in exchange. This unblocks the negotiation so the human can see a
+  // concrete counter-offer instead of staring at an empty side.
+  if (p.toSeat === botSeat && p.want.length === 0 && p.give.length > 0) {
+    const offer = pickOfferForReceive(view, botSeat, p.give);
+    if (offer.length > 0) {
+      return {
+        type: 'SET_PROPOSAL_WANT',
+        seat: botSeat,
+        proposalId: p.id,
+        cards: offer,
+      };
+    }
+    return { type: 'DECLINE_PROPOSAL', seat: botSeat, proposalId: p.id };
+  }
+
+  // While the proposer hasn't finalized (still composing give), don't respond.
   // The proposer signals "this is final" by clicking ACCEPT_PROPOSAL.
-  // Until that happens, the recipient should wait so they can see the
-  // complete offer before deciding.
   if (p.toSeat === botSeat && !p.acceptedBy.includes(p.fromSeat)) {
     return null;
   }
@@ -226,6 +240,35 @@ function respondToProposal(view: PlayerView, botSeat: number, p: Proposal): Acti
 
   // Bot is proposer of a stale unaccepted proposal — give up
   return { type: 'CANCEL_PROPOSAL', seat: botSeat, proposalId: p.id };
+}
+
+function pickOfferForReceive(
+  view: PlayerView,
+  botSeat: number,
+  receiveCards: BeanId[],
+): BeanId[] {
+  const self = getSelf(view, botSeat);
+  if (!self || self.hand.length === 0) return [];
+  const recvValue = evaluateReceiveCards(view, botSeat, receiveCards);
+  if (recvValue <= 0.2) return []; // not worth any counter-offer
+
+  // Rank hand cards by how cheap they are to part with
+  const indexed = self.hand
+    .map((c) => ({ card: c, loss: evaluateGiveCards(view, botSeat, [c]) }))
+    .sort((a, b) => a.loss - b.loss);
+
+  const offer: BeanId[] = [];
+  let totalLoss = 0;
+  for (const cand of indexed) {
+    if (offer.length >= Math.max(1, receiveCards.length)) break;
+    if (totalLoss + cand.loss > recvValue) break;
+    offer.push(cand.card);
+    totalLoss += cand.loss;
+  }
+  if (offer.length === 0 && indexed.length > 0) {
+    offer.push(indexed[0].card); // give at least one cheapest card
+  }
+  return offer;
 }
 
 function buildCounter(view: PlayerView, botSeat: number, parent: Proposal): Action | null {

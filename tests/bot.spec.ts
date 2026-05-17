@@ -196,24 +196,35 @@ describe('policy: trade proposal handling', () => {
     expect(action?.type).not.toBe('ACCEPT_PROPOSAL');
   });
 
-  it('does not respond to empty give/want even after proposer accepts', () => {
+  it('fills in want side when receiving a proposal with empty want', () => {
     const s = freshState(31);
     let st = s;
     while (st.phase !== 'TRADE') st = applyOnce(st);
+    // Set bot 1 with a hand and an empty want proposal directed at it
+    st.players[1].hand = ['coffee', 'stink', 'red', 'blue', 'green'];
+    st.players[1].fields = [
+      { bean: 'coffee', count: 2 },
+      { bean: null, count: 0 },
+      { bean: null, count: 0 },
+    ];
+    st.players[0].hand = ['coffee'];
     st.proposals.push({
-      id: 'empty_want',
+      id: 'open_want',
       fromSeat: 0,
       toSeat: 1,
       kind: 'TRADE',
       give: ['coffee'],
-      want: [], // not filled yet
+      want: [],
       giveSource: 'hand',
       depth: 0,
       status: 'PENDING',
-      acceptedBy: [0],
+      acceptedBy: [],
     });
     const action = pickBotAction(viewFor(st, st.players[1].id), 1);
-    expect(action?.type).not.toBe('DECLINE_PROPOSAL');
+    expect(action?.type).toBe('SET_PROPOSAL_WANT');
+    if (action?.type === 'SET_PROPOSAL_WANT') {
+      expect(action.cards.length).toBeGreaterThan(0);
+    }
   });
 
   it('accepts a clearly favorable finalized trade', () => {
