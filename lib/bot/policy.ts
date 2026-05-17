@@ -12,8 +12,8 @@ import {
   type RemainingInfo,
 } from './value';
 
-const ACCEPT_THRESHOLD = 0.4;
-const COUNTER_FLOOR = -0.5;
+const ACCEPT_THRESHOLD = 0;
+const COUNTER_FLOOR = -1.0;
 const OFFER_THRESHOLD = 0.6;
 const SECOND_PLANT_THRESHOLD = 0.3;
 const BUY_FIELD_COIN_FLOOR = 6;
@@ -187,11 +187,23 @@ function respondToProposal(view: PlayerView, botSeat: number, p: Proposal): Acti
 
   if (p.kind === 'GIFT') {
     if (p.toSeat !== botSeat) return null;
+    if (p.give.length === 0) return null; // still being composed
     const dRecv = evaluateReceiveCards(view, botSeat, p.give);
-    if (dRecv > -0.3) {
+    if (dRecv >= -0.5) {
       return { type: 'ACCEPT_GIFT', seat: botSeat, proposalId: p.id };
     }
     return { type: 'DECLINE_GIFT', seat: botSeat, proposalId: p.id };
+  }
+
+  // While the other party is still editing/composing, don't respond.
+  // The proposer signals "this is final" by clicking ACCEPT_PROPOSAL.
+  // Until that happens, the recipient should wait so they can see the
+  // complete offer before deciding.
+  if (p.toSeat === botSeat && !p.acceptedBy.includes(p.fromSeat)) {
+    return null;
+  }
+  if (p.give.length === 0 || p.want.length === 0) {
+    return null; // empty proposals — wait for the other side to fill in
   }
 
   const myReceive = p.fromSeat === botSeat ? p.want : p.give;
@@ -205,7 +217,7 @@ function respondToProposal(view: PlayerView, botSeat: number, p: Proposal): Acti
   }
 
   if (p.toSeat === botSeat) {
-    if (delta > COUNTER_FLOOR && p.depth < 4 && myGive.length > 1) {
+    if (delta > COUNTER_FLOOR && p.depth < 4) {
       const counter = buildCounter(view, botSeat, p);
       if (counter) return counter;
     }
@@ -358,11 +370,39 @@ function evaluateGiveCards(
   const self = getSelf(view, botSeat);
   if (!self) return 0;
   const info = remainingByBean(view);
+  // Value lost by giving = what I'd realistically gain by keeping.
+  // Greedy plant simulation, but only count gain when the card actually fits
+  // a compatible slot (don't credit speculative "harvest then replant" scenarios
+  // since that's not a voluntary action — that's a forced-plant penalty).
+  const copy = self.fields.map((f) => ({ ...f }));
   let total = 0;
   for (const c of cards) {
-    const { gain } = bestPlantGain(c, self.fields, info);
-    total += Math.max(0, gain);
-    total += beanMarketValue(c, info) * 0.2;
+    let bestIdx = -1;
+    let bestGain = 0;
+    for (let i = 0; i < copy.length; i++) {
+      const f = copy[i];
+      const fits = f.bean === null || f.count === 0 || f.bean === c;
+      if (!fits) continue;
+      const before = fieldValue(f, info);
+      const after =
+        f.bean === null || f.count === 0
+          ? fieldValue({ bean: c, count: 1 }, info)
+          : fieldValue({ bean: c, count: f.count + 1 }, info);
+      const gain = after - before;
+      if (gain > bestGain) {
+        bestGain = gain;
+        bestIdx = i;
+      }
+    }
+    total += bestGain;
+    if (bestIdx >= 0) {
+      const f = copy[bestIdx];
+      if (f.bean === null || f.count === 0) {
+        copy[bestIdx] = { bean: c, count: 1 };
+      } else {
+        f.count++;
+      }
+    }
   }
   return total;
 }

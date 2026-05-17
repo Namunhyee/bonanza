@@ -171,6 +171,80 @@ function applyOnce(state: GameState): GameState {
 
 // ─────────────────────── integration ───────────────────────
 
+describe('policy: trade proposal handling', () => {
+  it('waits silently while proposer has not accepted yet (mid-edit)', () => {
+    const s = freshState(31);
+    // Move to TRADE phase
+    let st = s;
+    while (st.phase !== 'TRADE') st = applyOnce(st);
+    // Inject a proposal from human (seat 0) to bot (seat 1) that proposer hasn't accepted
+    st.proposals.push({
+      id: 'mid_edit',
+      fromSeat: 0,
+      toSeat: 1,
+      kind: 'TRADE',
+      give: ['coffee'],
+      want: ['blue'],
+      giveSource: 'hand',
+      depth: 0,
+      status: 'PENDING',
+      acceptedBy: [], // proposer hasn't finalized
+    });
+    const action = pickBotAction(viewFor(st, st.players[1].id), 1);
+    // Bot must NOT decline/accept while proposal is being composed
+    expect(action?.type).not.toBe('DECLINE_PROPOSAL');
+    expect(action?.type).not.toBe('ACCEPT_PROPOSAL');
+  });
+
+  it('does not respond to empty give/want even after proposer accepts', () => {
+    const s = freshState(31);
+    let st = s;
+    while (st.phase !== 'TRADE') st = applyOnce(st);
+    st.proposals.push({
+      id: 'empty_want',
+      fromSeat: 0,
+      toSeat: 1,
+      kind: 'TRADE',
+      give: ['coffee'],
+      want: [], // not filled yet
+      giveSource: 'hand',
+      depth: 0,
+      status: 'PENDING',
+      acceptedBy: [0],
+    });
+    const action = pickBotAction(viewFor(st, st.players[1].id), 1);
+    expect(action?.type).not.toBe('DECLINE_PROPOSAL');
+  });
+
+  it('accepts a clearly favorable finalized trade', () => {
+    const s = freshState(31);
+    let st = s;
+    while (st.phase !== 'TRADE') st = applyOnce(st);
+    // Set up bot 1 with a coffee field and a junk hand card
+    st.players[1].fields = [
+      { bean: 'coffee', count: 3 },
+      { bean: null, count: 0 },
+      { bean: null, count: 0 },
+    ];
+    st.players[1].hand = ['stink', 'red', 'green', 'soy', 'wax'];
+    st.players[0].hand = ['coffee'];
+    st.proposals.push({
+      id: 'good_trade',
+      fromSeat: 0,
+      toSeat: 1,
+      kind: 'TRADE',
+      give: ['coffee'],
+      want: ['stink'],
+      giveSource: 'hand',
+      depth: 0,
+      status: 'PENDING',
+      acceptedBy: [0],
+    });
+    const action = pickBotAction(viewFor(st, st.players[1].id), 1);
+    expect(action?.type).toBe('ACCEPT_PROPOSAL');
+  });
+});
+
 describe('bots-only game can finish', () => {
   it('3 bots play a full 3p game to FINISHED with non-negative scores', () => {
     const s = freshState(99);
